@@ -5,16 +5,17 @@
 import collections
 import csv
 import datetime
+import itertools
 import os.path
 import typing
-from typing import Protocol, Self, Any
 from collections.abc import Iterable, Sequence
-import itertools
+from pathlib import Path
+from typing import Any, Protocol, Self
 
 import imap_data_access
 import numpy
 import pandas as pd
-
+import tqdm
 
 first_day = datetime.date(2025, 9, 24)
 first_repoint = 1
@@ -38,6 +39,7 @@ first_day_by_inst = dict(
 
 class SupportsSubtraction(Protocol):
     def __sub__(self, other: Self) -> Any: ...
+
 
 def value_ranges[T: SupportsSubtraction](
     values: Iterable[T], *, unit: T, collapse: bool = False
@@ -68,12 +70,15 @@ def value_ranges[T: SupportsSubtraction](
         return runs
     return [(start, end) if start != end else start for start, end in runs]
 
+
 def partition_ranges(
     values: Iterable[int], *, unit: int = 1, collapse: bool = False
 ) -> list[tuple[int, int] | int]:
     return value_ranges(values, unit=unit, collapse=collapse)  # type: ignore
 
+
 TimestampType = datetime.date
+
 
 def date_ranges(
     dates: Iterable[TimestampType], collapse: bool = False
@@ -95,17 +100,17 @@ def yearmonth_iterator() -> list[tuple[int, int]]:
     ]
 
 
-# What we probably really want here is a function that takes an
-# imap_data_access query and automatically breaks the start/end range
-# into chunks, then concatenates the output. Project for later.
-def all_latest_files() -> dict[str, list[dict[str, typing.Any]]]:
-    """Return latest version of all files, all instruments, all dates."""
+def all_latest_files_csv(
+    csv_path: str | Path,
+) -> dict[str, list[dict[str, typing.Any]]]:
+    df = pd.read_csv(csv_path)
 
-    df = pd.read_csv("r1_files.csv")
-    all_fnames: list[str] = list(df.fname)
-
-    fileinfo_by_inst: dict[str, list[dict[str, typing.Any]]] = collections.defaultdict(list)
-    for fname in all_fnames:
+    fileinfo_by_inst: dict[str, list[dict[str, typing.Any]]] = collections.defaultdict(
+        list
+    )
+    for _idx, row in df.iterrows():
+        fname = row.fname
+        ingestion_date = row.ingestion_date if "ingestion_date" in row else None
         try:
             fpath = imap_data_access.ScienceFilePath(fname)
         except imap_data_access.ImapFilePath.InvalidImapFileError:
@@ -117,14 +122,21 @@ def all_latest_files() -> dict[str, list[dict[str, typing.Any]]]:
             file_path=fname,
             start_date=fpath.start_date,
             repointing=fpath.repointing,
+            ingestion_date=ingestion_date,
         )
         fileinfo_by_inst[fpath.instrument].append(fileinfo)
     return fileinfo_by_inst
 
+
+# What we probably really want here is a function that takes an
+# imap_data_access query and automatically breaks the start/end range
+# into chunks, then concatenates the output. Project for later.
+def all_latest_files() -> dict[str, list[dict[str, typing.Any]]]:
+    """Return latest version of all files, all instruments, all dates."""
     return {
         inst: [
             fileinfo
-            for yyyy, mm in yearmonth_iterator()
+            for yyyy, mm in tqdm.tqdm(list(yearmonth_iterator()), desc=f"{inst}: ")
             for fileinfo in imap_data_access.query(
                 instrument=inst,
                 start_date=f"{yyyy}{mm:02}01",
@@ -227,34 +239,65 @@ def combine_missing(
 
 
 def get_missing_ranges[T, UT](
-        present_ranges: list[tuple[T, T]],
-        *,
-        first_item: T, last_item: T, unit: UT,
-    ) -> list[tuple[T, T]]:
+    present_ranges: list[tuple[T, T]],
+    *,
+    first_item: T,
+    last_item: T,
+    unit: UT,
+) -> list[tuple[T, T]]:
     missing_ranges: list[tuple[T, T]] = []
     if not present_ranges:
         missing_ranges.append((first_item, last_item))
     elif present_ranges == [(first_item, last_item)]:
         return []
     elif (first_found := present_ranges[0][0]) > first_item:
-        missing_ranges.append((first_item, first_found-unit))
+        missing_ranges.append((first_item, first_found - unit))
     for r1, r2 in itertools.pairwise(present_ranges):
-        assert r1[1]+unit <= r2[0]-unit
-        missing_ranges.append((r1[1]+unit, r2[0]-unit))
+        assert r1[1] + unit <= r2[0] - unit
+        missing_ranges.append((r1[1] + unit, r2[0] - unit))
     if (last_found := present_ranges[-1][1]) < last_item:
-        missing_ranges.append((last_found+unit, last_item))
+        missing_ranges.append((last_found + unit, last_item))
     return missing_ranges
 
 
 def scrubber() -> None:
     """Scrub the archive (main function); check missing days/repoints."""
+    csv_path_in = None
+    # csv_path_in = "r1_files.csv"
+    # csv_path_in = "latest_files.csv"
 
-    latest = {
-        logical_source: files
-        for inst, inst_files in all_latest_files().items()
-        for logical_source, files in break_by_logical_source(inst_files).items()
-        if logical_source[1][:2] != "l0"
-    }
+    if not csv_path_in:
+        latest = {
+            logical_source: files
+            for inst, inst_files in all_latest_files().items()
+            for logical_source, files in break_by_logical_source(inst_files).items()
+            # if logical_source[1][:2] != "l0"
+        }
+
+        row_dicts = [
+            dict(
+                instrument=k[0],
+                data_level=k[1],
+                descriptor=k[2],
+                fname=Path(d["file_path"]).name,
+                ingestion_date=d["ingestion_date"],
+                released=d["released"],
+            )
+            for k, v in latest.items()
+            for d in v
+        ]
+        latest_df = pd.DataFrame(row_dicts)
+        fpath_csv = "latest_files.csv"
+        latest_df.to_csv(fpath_csv)
+        print(f"Wrote {fpath_csv}")
+    else:
+        latest = {
+            logical_source: files
+            for inst, inst_files in all_latest_files_csv(csv_path_in).items()
+            for logical_source, files in break_by_logical_source(inst_files).items()
+            # if logical_source[1][:2] != "l0"
+        }
+
     latest_repoint_files = {
         k: v for k, v in latest.items() if v and v[0].get("repointing") is not None
     }
@@ -267,7 +310,9 @@ def scrubber() -> None:
     #     present_ranges, first_item=first_repoint, last_item=last_repoint, unit=1,
     # )
     missing_repoint_ranges = {
-        k: get_missing_ranges(v, first_item=first_repoint, last_item=last_repoint, unit=1)
+        k: get_missing_ranges(
+            v, first_item=first_repoint, last_item=last_repoint, unit=1
+        )
         for k, v in present_ranges.items()
     }
 
@@ -295,7 +340,10 @@ def scrubber() -> None:
                 writer.writerow([*list(k), repoint])
     daily_instruments = ("codice", "hit", "mag", "swapi", "swe")
     latest_daily_files = {k: v for k, v in latest.items() if k[0] in daily_instruments}
-    present = {k: [datetime.date.strptime(x["start_date"], "%Y%m%d") for x in v] for k, v in latest_daily_files.items()}
+    present = {
+        k: [datetime.date.strptime(x["start_date"], "%Y%m%d") for x in v]
+        for k, v in latest_daily_files.items()
+    }
     present_ranges = {k: date_ranges(v) for k, v in present.items()}
     missing = {k: missing_days(v) for k, v in latest_daily_files.items()}  # type: ignore[misc]
     # missing = combine_missing(missing)
@@ -304,11 +352,22 @@ def scrubber() -> None:
     #     present_ranges, first_item=first_day, last_item=last_day, unit=datetime.timedelta(days=1),
     # )
     missing_date_ranges = {
-        k: get_missing_ranges(v, first_item=first_day_by_inst[k[0]], last_item=last_day, unit=datetime.timedelta(days=1))
+        k: get_missing_ranges(
+            v,
+            first_item=first_day_by_inst[k[0]],
+            last_item=last_day,
+            unit=datetime.timedelta(days=1),
+        )
         for k, v in present_ranges.items()
     }
-    missing_date_ranges = {k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v] for k, v in missing_date_ranges.items()}
-    present_date_ranges = {k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v] for k, v in present_ranges.items()}
+    missing_date_ranges = {
+        k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v]
+        for k, v in missing_date_ranges.items()
+    }
+    present_date_ranges = {
+        k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v]
+        for k, v in present_ranges.items()
+    }
     with open("missing_days.csv", "w") as csvfile:
         writer = csv.writer(csvfile)
         writer.writerow(["Instrument", "Level", "Descriptor", "Date"])
