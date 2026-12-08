@@ -148,6 +148,7 @@ def all_latest_files_csv(
     fileinfo_by_inst: dict[str, list[dict[str, typing.Any]]] = collections.defaultdict(
         list
     )
+    fileinfo_by_dedup_key = collections.defaultdict(list)
     for _idx, row in df.iterrows():
         fname = row.fname
         ingestion_date = row.ingestion_date if "ingestion_date" in row else None
@@ -163,8 +164,25 @@ def all_latest_files_csv(
             start_date=fpath.start_date,
             repointing=fpath.repointing,
             ingestion_date=ingestion_date,
+            major_version=fpath.major_version,
+            minor_version=fpath.minor_version,
         )
-        fileinfo_by_inst[fpath.instrument].append(fileinfo)
+        dedup_keys = [
+            "instrument",
+            "data_level",
+            "descriptor",
+            "start_date",
+            "repointing",
+        ]
+        dedup_key = tuple(fileinfo[key] for key in dedup_keys)
+        fileinfo_by_dedup_key[dedup_key].append(fileinfo)
+
+    for fileinfo_list in fileinfo_by_dedup_key.values():
+        fileinfo = max(
+            fileinfo_list,
+            key=lambda info: (info["major_version"], info["minor_version"]),
+        )
+        fileinfo_by_inst[fileinfo["instrument"]].append(fileinfo)
     return fileinfo_by_inst
 
 
