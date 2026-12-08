@@ -1,15 +1,20 @@
+"""Utilities to check the SDC for gaps prior to a release."""
+
 import datetime
 import re
 from collections import defaultdict
-from collections.abc import Callable
-from typing import Literal
+from collections.abc import Callable, Sequence
+from typing import Literal, cast
 
 import pandas as pd
 from imap_data_access import ScienceFilePath
 
-from sds_utils.scrubber import value_ranges
+from sds_utils.scrubber import (
+    SupportsArithmeticAndComparison,
+    value_ranges,
+)
 
-TimestampType = pd.Timestamp
+type TimestampType = pd.Timestamp
 
 first_day = pd.to_datetime(datetime.date(2025, 9, 24), utc=True)
 first_repoint = 1
@@ -36,15 +41,17 @@ first_day_by_inst = dict(
 
 
 def popdefault[T, DT](x: list[T], default: DT) -> T | DT:
+    """Pop from a list, or return the default if the list is empty."""
     try:
         return x.pop()
     except IndexError:
         return default
 
 
-def subtract_ranges[T, UT](
-    plus_ranges: list[tuple[T, T]], minus_ranges: list[tuple[T, T]], *, unit: UT
+def subtract_ranges[T: SupportsArithmeticAndComparison, UT](
+    plus_ranges: Sequence[tuple[T, T]], minus_ranges: Sequence[tuple[T, T]], *, unit: UT
 ) -> list[tuple[T, T]]:
+    """Subtract two squences of ranges."""
     ret = []
     to_process = list(reversed(plus_ranges))
     prng = popdefault(to_process, None)
@@ -73,6 +80,7 @@ def subtract_ranges[T, UT](
 
 
 def parse_ranges[T](s: str, fpost: Callable[[str], T]) -> list[tuple[T, T]]:
+    """Parse ranges from a string."""
     s = s.removeprefix("[")
     s = s.removesuffix("]")
     range_regex = re.compile(r"\(([^\)]+)\)")
@@ -81,12 +89,13 @@ def parse_ranges[T](s: str, fpost: Callable[[str], T]) -> list[tuple[T, T]]:
     tups = [
         tuple(fpost(val.strip(" '")) for val in rstr.split(",")) for rstr in range_strs
     ]
-    return tups
+    return [(t1, t2) for t1, t2 in tups]
 
 
-def exclude_ranges_from_values[T](
+def exclude_ranges_from_values[T: SupportsArithmeticAndComparison](
     ranges: list[tuple[T, T]], values: list[T]
 ) -> list[T]:
+    """Remove values contained in `ranges` from `values`."""
     values = sorted(values)
     ranges = sorted(ranges)
     ret = []
@@ -117,6 +126,7 @@ def transfrom_date_ranges(
     kind: Literal["str", "day_of_mission"],
     cols_to_map: list[str] | None = None,
 ) -> pd.DataFrame:
+    """Convert date range columns to a different format."""
     row_dicts = []
     if cols_to_map is None:
         cols_to_map = [
@@ -152,6 +162,7 @@ def load_job_asset_mappings() -> tuple[
     dict[tuple[str, str, str], list[tuple[str, str, str]]],
     dict[tuple[str, str, str], tuple[str, str, str]],
 ]:
+    """Load job asset mappings."""
     jobs_assets_df = pd.read_csv("output/scrubber/jobs_assets.csv")
 
     job_tup_by_asset_tup = {
@@ -162,7 +173,9 @@ def load_job_asset_mappings() -> tuple[
         )
         for _idx, row in jobs_assets_df.iterrows()
     }
-    instrs = sorted(set(instr for instr, _, _ in job_tup_by_asset_tup.keys()))
+    instrs = sorted(
+        set(cast(str, instr) for instr, _, _ in job_tup_by_asset_tup.keys())
+    )
     for instr in instrs:
         asset_tup = instr, "l0", "raw"
         job_tup = instr, "l0", "none"
@@ -171,11 +184,11 @@ def load_job_asset_mappings() -> tuple[
     asset_tups_by_job_tup = defaultdict(list)
     for asset_tup, job_tup in job_tup_by_asset_tup.items():
         asset_tups_by_job_tup[job_tup].append(asset_tup)
-    asset_tups_by_job_tup = dict(asset_tups_by_job_tup.items())
-    return asset_tups_by_job_tup, job_tup_by_asset_tup
+    return dict(asset_tups_by_job_tup.items()), job_tup_by_asset_tup
 
 
 def load_reproc_df() -> pd.DataFrame:
+    """Load the reprocessing dataframe."""
     reproc_df = pd.read_csv(
         "output/scrubber/all_latest_runs_from_reproc.csv",
         parse_dates=["start_time", "end_time"],
@@ -186,6 +199,7 @@ def load_reproc_df() -> pd.DataFrame:
 def load_ranges_df(
     job_tup_by_asset_tup: dict[tuple[str, str, str], tuple[str, str, str]],
 ) -> pd.DataFrame:
+    """Load the SDC ranges dataframe."""
     df = pd.read_csv("output/scrubber/ranges.csv")  # r1 present/absent ranges
     df = df.drop(columns=["Unnamed: 0"])
     row_dicts = [
@@ -202,7 +216,7 @@ def load_ranges_df(
     df1 = pd.DataFrame(row_dicts)
     df = pd.concat([df, df1], axis=1)
 
-    row_dicts = []
+    row_dicts2 = []
     for _idx, row in df.iterrows():
         present_ranges = parse_ranges(
             row.present_ranges,
@@ -212,13 +226,13 @@ def load_ranges_df(
             row.missing_ranges,
             fpost=(int if row.repoint else lambda s: pd.to_datetime(s, utc=True)),
         )
-        row_dicts.append(
+        row_dicts2.append(
             dict(
                 present_ranges=present_ranges,
                 missing_ranges=missing_ranges,
             )
         )
-    df1 = pd.DataFrame(row_dicts)
+    df1 = pd.DataFrame(row_dicts2)
     df = df.drop(columns=["present_ranges", "missing_ranges"])
     df = pd.concat([df, df1], axis=1)
 
@@ -227,6 +241,7 @@ def load_ranges_df(
 
 
 def load_sdc_df() -> pd.DataFrame:
+    """Load the dataframe of latest SDC files."""
     df = pd.read_csv("output/scrubber/latest_files_sdc.csv")
     df.ingestion_date = pd.to_datetime(df.ingestion_date, utc=True)
     df = df.drop(columns=["Unnamed: 0"])
@@ -246,6 +261,7 @@ def load_sdc_df() -> pd.DataFrame:
 
 
 def load_major_bumps_df() -> pd.DataFrame:
+    """Load the dataframe of major version bumps."""
     major_bumps_df = pd.read_csv(
         "output/scrubber/major_version_bumps.csv",
         parse_dates=["bump_timestamp", "bump_deploy_timestamp"],
@@ -258,6 +274,7 @@ def get_min_asset_timestamps_df(
     major_bumps_df: pd.DataFrame,
     reproc_df: pd.DataFrame,
 ) -> pd.DataFrame:
+    """Create the dataframe that includes min timestamps for each asset."""
     reproc_job_keys = reproc_df.set_index(
         "instrument data_level descriptor".split()
     ).index.unique()
@@ -305,7 +322,6 @@ def get_min_asset_timestamps_df(
     df = df.reset_index(drop=True)
     df = df.dropna(axis=1)
     min_asset_timestamps_df = df
-    df
     return min_asset_timestamps_df
 
 
@@ -314,9 +330,11 @@ def get_expected_ranges_df(
     last_repoint: int,
     ranges_df: pd.DataFrame,
 ) -> pd.DataFrame:
+    """Create the dataframe that includes each asset's expected ranges."""
     df = ranges_df
     df = df[
-        "instrument data_level descriptor job_data_level job_descriptor repoint present_ranges".split()
+        "instrument data_level descriptor".split()
+        + "job_data_level job_descriptor repoint present_ranges".split()
     ]
     row_dicts = []
     for _idx, row in df.iterrows():
@@ -340,7 +358,6 @@ def get_expected_ranges_df(
         columns=dict(data_level="asset_data_level", descriptor="asset_descriptor")
     )
     expected_ranges_df = df
-    df
     return expected_ranges_df
 
 
@@ -351,6 +368,7 @@ def get_most_assets_df(
     last_day: TimestampType,
     last_repoint: int,
 ) -> pd.DataFrame:
+    """Create the dataframe for all but select excluded assets."""
     row_dicts = []
     for asset_tup, job_tup in job_tup_by_asset_tup.items():
         _instr, asset_dl, asset_descr = asset_tup
@@ -391,10 +409,14 @@ def get_most_assets_aug_df(
     min_asset_timestamps_df: pd.DataFrame,
     most_assets_df: pd.DataFrame,
 ) -> pd.DataFrame:
+    """Create the augmented version of most_assets_df."""
     adf = most_assets_df
     tdf = min_asset_timestamps_df
 
-    index_cols = "instrument asset_data_level asset_descriptor job_data_level job_descriptor".split()
+    index_cols = (
+        "instrument asset_data_level asset_descriptor".split()
+        + "job_data_level job_descriptor".split()
+    )
     adf = adf.set_index(index_cols)
     tdf = tdf.set_index(index_cols)
 
@@ -436,6 +458,7 @@ def get_missing_ranges_df(
     sdc_df: pd.DataFrame,
     first_day: TimestampType,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Create the dataframe of missing ranges."""
     adf = most_assets_aug_df
     index_cols = "instrument asset_data_level asset_descriptor".split()
     adf = adf.set_index(index_cols)
@@ -446,14 +469,16 @@ def get_missing_ranges_df(
         try:
             arow: pd.Series = adf.loc[asset_tup]
         except KeyError:
-            missing_asset_row_dicts.append(dict(zip(index_cols, asset_tup)))
+            missing_asset_row_dicts.append(
+                dict(zip(index_cols, asset_tup, strict=True))
+            )
             continue
-        row_dict = dict(zip(index_cols, asset_tup))
+        row_dict = dict(zip(index_cols, asset_tup, strict=True))
         row_dict.update(arow.to_dict())
 
-        df = df[df.ingestion_date >= arow.min_timestamp]
+        df2 = df[df.ingestion_date >= arow.min_timestamp]
         unit = datetime.timedelta(days=1) if not arow.repoint else 1
-        present_rngs = value_ranges(df.start, unit=unit)
+        present_rngs = value_ranges(df2.start, unit=unit)
         missing_rngs = subtract_ranges(arow.expected_ranges, present_rngs, unit=unit)
         row_dict["present_ranges_sdc"] = present_rngs
         row_dict["missing_ranges_sdc"] = missing_rngs
@@ -462,7 +487,7 @@ def get_missing_ranges_df(
     df = pd.DataFrame(row_dicts)
     missing_assets_df = pd.DataFrame(missing_asset_row_dicts)
 
-    df.missing_ranges_sdc = df.missing_ranges_sdc.map(lambda l: l or pd.NA)
+    df.missing_ranges_sdc = df.missing_ranges_sdc.map(lambda ranges: ranges or pd.NA)
     # df = df.dropna(subset=["missing_ranges_sdc"])
     # df = transfrom_date_ranges(df, kind="day_of_mission")
     missing_ranges_df = df
@@ -470,6 +495,7 @@ def get_missing_ranges_df(
 
 
 def main() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Perform the main gap checking."""
     asset_tups_by_job_tup, job_tup_by_asset_tup = load_job_asset_mappings()
     reproc_df = load_reproc_df()
     ranges_df = load_ranges_df(job_tup_by_asset_tup=job_tup_by_asset_tup)
