@@ -19,11 +19,19 @@ import tqdm
 
 first_day = datetime.date(2025, 9, 24)
 first_repoint = 1
-last_day = datetime.date(2026, 4, 30)
-last_repoint = 234
-# last_day = datetime.date(2026, 7, 31)
-# last_repoint = 326
+last_day_by_release = {
+    1: datetime.date(2026, 4, 30),
+    2: datetime.date(2026, 7, 31),
+    3: datetime.date(2026, 10, 31),
+}
+last_repoint_by_release = {
+    1: 234,
+    2: 326,
+    3: 418,
+}
 
+last_day = max(last_day_by_release.values())
+last_repoint = max(last_repoint_by_release.values())
 
 first_day_by_inst = dict(
     swe=first_day,
