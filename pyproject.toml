@@ -12,14 +12,12 @@ authors = [{name = "IMAP SDC Developers", email = "imap-sdc@lists.lasp.colorado.
 readme = "README.md"
 license = "MIT"
 keywords = ["IMAP", "SDC", "SOC", "Science Operations"]
-requires-python = ">=3.10,<4"
+requires-python = ">=3.12,<4"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Natural Language :: English",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
     "Topic :: Scientific/Engineering",
@@ -72,7 +70,7 @@ markers = [
 ]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 lint.select = ["B", "D", "E", "F", "I", "N", "S", "W", "PL", "PT", "UP", "RUF"]
 lint.ignore = [
   "D104",  # Missing docstring in public package
