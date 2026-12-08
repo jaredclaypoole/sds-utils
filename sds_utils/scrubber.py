@@ -295,19 +295,15 @@ def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
         missing_ranges.append((first_item, first_found - unit))
     for r1, r2 in itertools.pairwise(present_ranges):
         if not (r1[1] + unit <= r2[0] - unit):
-            raise ValueError()
+            raise ValueError(f"Insufficiently separate ranges found:  {r1} and {r2}")
         missing_ranges.append((r1[1] + unit, r2[0] - unit))
     if (last_found := present_ranges[-1][1]) < last_item:
         missing_ranges.append((last_found + unit, last_item))
     return missing_ranges
 
 
-def scrubber() -> None:
+def scrubber(csv_path_in: str | Path | None, do_write: bool = True) -> pd.DataFrame:
     """Scrub the archive (main function); check missing days/repoints."""
-    csv_path_in = None
-    # csv_path_in = "r1_files.csv"
-    # csv_path_in = "latest_files.csv"
-
     if not csv_path_in:
         latest = {
             logical_source: files
@@ -330,8 +326,9 @@ def scrubber() -> None:
         ]
         latest_df = pd.DataFrame(row_dicts)
         fpath_csv = "latest_files.csv"
-        latest_df.to_csv(fpath_csv, index=False)
-        print(f"Wrote {fpath_csv}")
+        if do_write:
+            latest_df.to_csv(fpath_csv, index=False)
+            print(f"Wrote {fpath_csv}")
     else:
         latest = {
             logical_source: files
@@ -343,13 +340,17 @@ def scrubber() -> None:
     repoint_row_dicts = process_repoints(latest)
     dates_row_dicts = process_daily(latest)
 
-    df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
-    print(df)
-    df.to_csv("ranges.csv", index=False)
-    print("done")
+    ranges_df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
+    if do_write:
+        print(ranges_df)
+        ranges_df.to_csv("ranges.csv", index=False)
+        print("done")
+    return ranges_df
 
 
-def process_repoints(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, Any]]:
+def process_repoints(
+    latest: dict[tuple[str, str, str], Any], do_write: bool = False
+) -> list[dict[str, Any]]:
     """Process repoint instruments."""
     latest_repoint_files = {
         k: v for k, v in latest.items() if v and v[0].get("repointing") is not None
@@ -388,17 +389,20 @@ def process_repoints(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, 
         repoint_row_dicts.append(row_dict)
 
     # missing = combine_missing(missing)
-    with open("missing_repoints.csv", "w") as csvfile:
-        writer = csv.writer(csvfile)
-        writer.writerow(["Instrument", "Level", "Descriptor", "Repoint"])
-        for k in sorted(missing):
-            for repoint in missing[k]:
-                writer.writerow([*list(k), repoint])
+    if do_write:
+        with open("missing_repoints.csv", "w") as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(["Instrument", "Level", "Descriptor", "Repoint"])
+            for k in sorted(missing):
+                for repoint in missing[k]:
+                    writer.writerow([*list(k), repoint])
 
     return repoint_row_dicts
 
 
-def process_daily(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, Any]]:
+def process_daily(
+    latest: dict[tuple[str, str, str], Any], do_write: bool = False
+) -> list[dict[str, Any]]:
     """Process daily instruments."""
     daily_instruments = ("codice", "hit", "mag", "swapi", "swe")
     latest_daily_files = {k: v for k, v in latest.items() if k[0] in daily_instruments}
@@ -434,12 +438,13 @@ def process_daily(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, Any
         k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v]
         for k, v in present_ranges.items()
     }
-    with open("missing_days.csv", "w") as csvfile:
-        writer = csv.writer(csvfile)
-        writer.writerow(["Instrument", "Level", "Descriptor", "Date"])
-        for k in sorted(missing):
-            for dt in missing[k]:
-                writer.writerow([*list(k), dt])
+    if do_write:
+        with open("missing_days.csv", "w") as csvfile:
+            writer = csv.writer(csvfile)
+            writer.writerow(["Instrument", "Level", "Descriptor", "Date"])
+            for k in sorted(missing):
+                for dt in missing[k]:
+                    writer.writerow([*list(k), dt])
 
     dates_row_dicts = []
     for k, k_present in present_date_ranges.items():
@@ -459,4 +464,9 @@ def process_daily(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, Any
 
 
 if __name__ == "__main__":
-    scrubber()
+    # csv_path_in = None
+    csv_path_in = "latest_files.csv"
+
+    do_write = True
+
+    scrubber(csv_path_in, do_write)
