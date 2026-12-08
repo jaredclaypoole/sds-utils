@@ -330,7 +330,7 @@ def scrubber() -> None:
         ]
         latest_df = pd.DataFrame(row_dicts)
         fpath_csv = "latest_files.csv"
-        latest_df.to_csv(fpath_csv)
+        latest_df.to_csv(fpath_csv, index=False)
         print(f"Wrote {fpath_csv}")
     else:
         latest = {
@@ -345,7 +345,7 @@ def scrubber() -> None:
 
     df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
     print(df)
-    df.to_csv("ranges.csv")
+    df.to_csv("ranges.csv", index=False)
     print("done")
 
 
