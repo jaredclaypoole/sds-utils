@@ -10,7 +10,7 @@ import os.path
 import typing
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Protocol, Self
+from typing import Any, Literal, Protocol, cast, overload
 
 import imap_data_access
 import numpy
@@ -37,13 +37,36 @@ first_day_by_inst = dict(
 # note: glows starts at repoint 1
 
 
-class SupportsSubtraction(Protocol):
-    def __sub__(self, other: Self) -> Any: ...
+class SupportsArithmeticAndComparison(Protocol):
+    """Protocol for an object that can be compared and added/subtracted."""
+
+    def __add__(self, other: Any) -> Any: ...  # noqa: D105
+    def __sub__(self, other: Any) -> Any: ...  # noqa: D105
+    def __hash__(self) -> int: ...  # noqa: D105
+    def __eq__(self, other: Any) -> Any: ...  # noqa: D105
+    def __ne__(self, other: Any) -> Any: ...  # noqa: D105
+    def __lt__(self, other: Any) -> Any: ...  # noqa: D105
+    def __le__(self, other: Any) -> Any: ...  # noqa: D105
+    def __gt__(self, other: Any) -> Any: ...  # noqa: D105
+    def __ge__(self, other: Any) -> Any: ...  # noqa: D105
 
 
-def value_ranges[T: SupportsSubtraction](
+@overload
+def value_ranges[T: SupportsArithmeticAndComparison](
+    values: Iterable[T], *, unit: T, collapse: Literal[False] = False
+) -> Sequence[tuple[T, T]]: ...
+
+
+@overload
+def value_ranges[T: SupportsArithmeticAndComparison](
+    values: Iterable[T], *, unit: T, collapse: Literal[True]
+) -> Sequence[tuple[T, T] | T]: ...
+
+
+def value_ranges[T: SupportsArithmeticAndComparison](
     values: Iterable[T], *, unit: T, collapse: bool = False
 ) -> Sequence[tuple[T, T] | T]:
+    """Convert values into ranges of values."""
     prev = None
     start = None
     end = None
@@ -57,8 +80,10 @@ def value_ranges[T: SupportsSubtraction](
             prev = val
             end = val
         else:
-            assert start is not None
-            assert end is not None
+            if start is None:
+                raise ValueError()
+            if end is None:
+                raise ValueError()
             runs.append((start, end))
             prev = val
             start = val
@@ -74,15 +99,29 @@ def value_ranges[T: SupportsSubtraction](
 def partition_ranges(
     values: Iterable[int], *, unit: int = 1, collapse: bool = False
 ) -> list[tuple[int, int] | int]:
+    """Convert integer values into ranges of values."""
     return value_ranges(values, unit=unit, collapse=collapse)  # type: ignore
 
 
 TimestampType = datetime.date
 
 
+@overload
+def date_ranges(
+    dates: Iterable[TimestampType], collapse: Literal[False] = False
+) -> Sequence[tuple[TimestampType, TimestampType]]: ...
+
+
+@overload
+def date_ranges(
+    dates: Iterable[TimestampType], collapse: Literal[True]
+) -> Sequence[tuple[TimestampType, TimestampType]]: ...
+
+
 def date_ranges(
     dates: Iterable[TimestampType], collapse: bool = False
 ) -> Sequence[tuple[TimestampType, TimestampType] | TimestampType]:
+    """Convert timestamp values into ranges of values."""
     return value_ranges(dates, collapse=collapse, unit=datetime.timedelta(days=1))  # type: ignore
 
 
@@ -103,6 +142,7 @@ def yearmonth_iterator() -> list[tuple[int, int]]:
 def all_latest_files_csv(
     csv_path: str | Path,
 ) -> dict[str, list[dict[str, typing.Any]]]:
+    """Emulate `all_latest_files` but read from a csv."""
     df = pd.read_csv(csv_path)
 
     fileinfo_by_inst: dict[str, list[dict[str, typing.Any]]] = collections.defaultdict(
@@ -167,7 +207,7 @@ def break_by_logical_source(
     return by_source
 
 
-def missing_repoints(fileinfo: list[dict[str, typing.Any]]) -> list[int]:
+def missing_repoints(fileinfo: Sequence[dict[str, typing.Any]]) -> list[int]:
     """Find missing repointings in a set of files."""
     repoints = [f["repointing"] for f in fileinfo]
     repoints.sort()
@@ -238,13 +278,14 @@ def combine_missing(
     return result
 
 
-def get_missing_ranges[T, UT](
-    present_ranges: list[tuple[T, T]],
+def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
+    present_ranges: Sequence[tuple[T, T]],
     *,
     first_item: T,
     last_item: T,
     unit: UT,
 ) -> list[tuple[T, T]]:
+    """Convert present_ranges to missing_ranges."""
     missing_ranges: list[tuple[T, T]] = []
     if not present_ranges:
         missing_ranges.append((first_item, last_item))
@@ -253,7 +294,8 @@ def get_missing_ranges[T, UT](
     elif (first_found := present_ranges[0][0]) > first_item:
         missing_ranges.append((first_item, first_found - unit))
     for r1, r2 in itertools.pairwise(present_ranges):
-        assert r1[1] + unit <= r2[0] - unit
+        if not (r1[1] + unit <= r2[0] - unit):
+            raise ValueError()
         missing_ranges.append((r1[1] + unit, r2[0] - unit))
     if (last_found := present_ranges[-1][1]) < last_item:
         missing_ranges.append((last_found + unit, last_item))
@@ -298,10 +340,24 @@ def scrubber() -> None:
             # if logical_source[1][:2] != "l0"
         }
 
+    repoint_row_dicts = process_repoints(latest)
+    dates_row_dicts = process_daily(latest)
+
+    df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
+    print(df)
+    df.to_csv("ranges.csv")
+    print("done")
+
+
+def process_repoints(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, Any]]:
+    """Process repoint instruments."""
     latest_repoint_files = {
         k: v for k, v in latest.items() if v and v[0].get("repointing") is not None
     }
-    present = {k: [x["repointing"] for x in v] for k, v in latest_repoint_files.items()}
+    present = {
+        k: [cast(int, x["repointing"]) for x in v]
+        for k, v in latest_repoint_files.items()
+    }
     present_ranges = {k: value_ranges(v, unit=1) for k, v in present.items()}
     present_repoint_ranges = present_ranges
     missing = {k: missing_repoints(v) for k, v in latest_repoint_files.items()}
@@ -338,6 +394,12 @@ def scrubber() -> None:
         for k in sorted(missing):
             for repoint in missing[k]:
                 writer.writerow([*list(k), repoint])
+
+    return repoint_row_dicts
+
+
+def process_daily(latest: dict[tuple[str, str, str], Any]) -> list[dict[str, Any]]:
+    """Process daily instruments."""
     daily_instruments = ("codice", "hit", "mag", "swapi", "swe")
     latest_daily_files = {k: v for k, v in latest.items() if k[0] in daily_instruments}
     present = {
@@ -345,13 +407,17 @@ def scrubber() -> None:
         for k, v in latest_daily_files.items()
     }
     present_ranges = {k: date_ranges(v) for k, v in present.items()}
-    missing = {k: missing_days(v) for k, v in latest_daily_files.items()}  # type: ignore[misc]
+    missing = {k: missing_days(v) for k, v in latest_daily_files.items()}
     # missing = combine_missing(missing)
-    # missing_ranges = {k: date_ranges([datetime.date.strptime(x, "%Y%m%d") for x in v]) for k, v in missing.items()}
+    # missing_ranges = {
+    #     k: date_ranges([datetime.date.strptime(x, "%Y%m%d") for x in v])
+    #     for k, v in missing.items()
+    # }
     # missing_date_ranges = get_missing_ranges(
-    #     present_ranges, first_item=first_day, last_item=last_day, unit=datetime.timedelta(days=1),
+    #     present_ranges, first_item=first_day, last_item=last_day,
+    #     unit=datetime.timedelta(days=1),
     # )
-    missing_date_ranges = {
+    missing_ranges = {
         k: get_missing_ranges(
             v,
             first_item=first_day_by_inst[k[0]],
@@ -362,7 +428,7 @@ def scrubber() -> None:
     }
     missing_date_ranges = {
         k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v]
-        for k, v in missing_date_ranges.items()
+        for k, v in missing_ranges.items()
     }
     present_date_ranges = {
         k: [tuple(d.strftime("%Y-%m-%d") for d in x) for x in v]
@@ -376,8 +442,7 @@ def scrubber() -> None:
                 writer.writerow([*list(k), dt])
 
     dates_row_dicts = []
-    for k in present_date_ranges:
-        k_present = present_date_ranges[k]
+    for k, k_present in present_date_ranges.items():
         k_missing = missing_date_ranges[k]
         inst, data_level, desc = k
         row_dict = dict(
@@ -390,10 +455,7 @@ def scrubber() -> None:
         )
         dates_row_dicts.append(row_dict)
 
-    df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
-    print(df)
-    df.to_csv("ranges.csv")
-    print("done")
+    return dates_row_dicts
 
 
 if __name__ == "__main__":
