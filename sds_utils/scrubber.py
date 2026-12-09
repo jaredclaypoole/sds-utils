@@ -312,9 +312,23 @@ def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
     unit: UT,
 ) -> list[tuple[T, T]]:
     """Convert present_ranges to missing_ranges."""
+    _present_ranges = collections.deque(present_ranges)
+    while _present_ranges and (range := _present_ranges[0])[0] < first_item:
+        if range[1] < first_item:
+            _present_ranges.popleft()
+        else:
+            _present_ranges[0] = (first_item, range[1])
+    while _present_ranges and (range := _present_ranges[-1])[1] > last_item:
+        if range[0] > last_item:
+            _present_ranges.pop()
+        else:
+            _present_ranges[-1] = (range[0], last_item)
+    present_ranges = list(_present_ranges)
+
     missing_ranges: list[tuple[T, T]] = []
     if not present_ranges:
         missing_ranges.append((first_item, last_item))
+        return missing_ranges
     elif present_ranges == [(first_item, last_item)]:
         return []
     elif (first_found := present_ranges[0][0]) > first_item:
