@@ -7,10 +7,9 @@ import csv
 import datetime
 import itertools
 import os.path
-import typing
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast, overload
+from typing import Any, Literal, Protocol, TypedDict, cast, overload
 
 import imap_data_access
 import numpy
@@ -43,6 +42,20 @@ first_day_by_inst = dict(
     idex=datetime.date(2026, 2, 1),
 )
 # note: glows starts at repoint 1
+
+
+class FileInfo(TypedDict):
+    """Typing description for fileinfo."""
+
+    instrument: str
+    data_level: str
+    descriptor: str
+    file_path: str
+    start_date: str
+    repointing: int | None
+    ingestion_date: str | None
+    major_version: int | None
+    minor_version: int
 
 
 class SupportsArithmeticAndComparison(Protocol):
@@ -149,13 +162,11 @@ def yearmonth_iterator() -> list[tuple[int, int]]:
 
 def all_latest_files_csv(
     csv_path: str | Path,
-) -> dict[str, list[dict[str, typing.Any]]]:
+) -> dict[str, list[FileInfo]]:
     """Emulate `all_latest_files` but read from a csv."""
     df = pd.read_csv(csv_path)
 
-    fileinfo_by_inst: dict[str, list[dict[str, typing.Any]]] = collections.defaultdict(
-        list
-    )
+    fileinfo_by_inst: dict[str, list[FileInfo]] = collections.defaultdict(list)
     fileinfo_by_dedup_key = collections.defaultdict(list)
     for _idx, row in df.iterrows():
         fname = row.fname
@@ -164,7 +175,7 @@ def all_latest_files_csv(
             fpath = imap_data_access.ScienceFilePath(fname)
         except imap_data_access.ImapFilePath.InvalidImapFileError:
             continue
-        fileinfo = dict(
+        fileinfo: FileInfo = dict(
             instrument=fpath.instrument,
             data_level=fpath.data_level,
             descriptor=fpath.descriptor,
@@ -182,7 +193,7 @@ def all_latest_files_csv(
             "start_date",
             "repointing",
         ]
-        dedup_key = tuple(fileinfo[key] for key in dedup_keys)
+        dedup_key = tuple(fileinfo[key] for key in dedup_keys)  # type: ignore[literal-required]
         fileinfo_by_dedup_key[dedup_key].append(fileinfo)
 
     for fileinfo_list in fileinfo_by_dedup_key.values():
@@ -197,7 +208,7 @@ def all_latest_files_csv(
 # What we probably really want here is a function that takes an
 # imap_data_access query and automatically breaks the start/end range
 # into chunks, then concatenates the output. Project for later.
-def all_latest_files() -> dict[str, list[dict[str, typing.Any]]]:
+def all_latest_files() -> dict[str, list[FileInfo]]:
     """Return latest version of all files, all instruments, all dates."""
     return {
         inst: [
@@ -219,12 +230,12 @@ def all_latest_files() -> dict[str, list[dict[str, typing.Any]]]:
 
 
 def break_by_logical_source(
-    fileinfo: list[dict[str, str]],
-) -> dict[tuple[str, str, str], list[dict[str, typing.Any]]]:
+    fileinfo: list[FileInfo],
+) -> dict[tuple[str, str, str], list[FileInfo]]:
     """Break results of imap_data_access_query into dict by logical source."""
     fileinfo.sort(key=lambda x: os.path.basename(x["file_path"]))
 
-    def source(x: dict[str, typing.Any]) -> tuple[str, str, str]:
+    def source(x: FileInfo) -> tuple[str, str, str]:
         return (x["instrument"], x["data_level"], x["descriptor"])
 
     by_source = collections.defaultdict(list)
@@ -233,9 +244,15 @@ def break_by_logical_source(
     return by_source
 
 
-def missing_repoints(fileinfo: Sequence[dict[str, typing.Any]]) -> list[int]:
+def missing_repoints(fileinfo: Sequence[FileInfo]) -> list[int]:
     """Find missing repointings in a set of files."""
-    repoints = [f["repointing"] for f in fileinfo]
+    repoints: list[int] = []
+    for f in fileinfo:
+        repoint = f["repointing"]
+        if not isinstance(repoint, int):
+            raise ValueError(f"Expected valid repoint, not {repoint} (from {f})")
+        repoints.append(repoint)
+
     repoints.sort()
     start_idx = numpy.nonzero(numpy.diff(repoints) > 1)[0]
     return [
@@ -245,7 +262,7 @@ def missing_repoints(fileinfo: Sequence[dict[str, typing.Any]]) -> list[int]:
     ]
 
 
-def missing_days(fileinfo: list[dict[str, typing.Any]]) -> list[str]:
+def missing_days(fileinfo: list[FileInfo]) -> list[str]:
     """Find missing dates in a set of files."""
     dates = [datetime.datetime.strptime(f["start_date"], "%Y%m%d") for f in fileinfo]
     start_idx = numpy.nonzero(numpy.diff(dates) > datetime.timedelta(days=1))[0]  # type: ignore[arg-type]
@@ -257,9 +274,9 @@ def missing_days(fileinfo: list[dict[str, typing.Any]]) -> list[str]:
     return [d.strftime("%Y%m%d") for d in missing]
 
 
-def combine_missing(
-    missing: dict[tuple[str, str, str], list[typing.Any]],
-) -> dict[tuple[str, str, str], list[typing.Any]]:
+def combine_missing[T: SupportsArithmeticAndComparison](
+    missing: dict[tuple[str, str, str], list[T]],
+) -> dict[tuple[str, str, str], list[T]]:
     """Combine missing elements that are common in more than one list."""
     # keyed by instrument, level, descriptor
     result = {}
@@ -375,7 +392,7 @@ def scrubber(csv_path_in: str | Path | None, do_write: bool = True) -> pd.DataFr
                 descriptor=k[2],
                 fname=Path(d["file_path"]).name,
                 ingestion_date=d["ingestion_date"],
-                released=d["released"],
+                # released=d["released"],
             )
             for k, v in latest.items()
             for d in v
@@ -405,7 +422,7 @@ def scrubber(csv_path_in: str | Path | None, do_write: bool = True) -> pd.DataFr
 
 
 def process_repoints(
-    latest: dict[tuple[str, str, str], Any], do_write: bool = False
+    latest: dict[tuple[str, str, str], list[FileInfo]], do_write: bool = False
 ) -> list[dict[str, Any]]:
     """Process repoint instruments."""
     latest_repoint_files = {
@@ -457,7 +474,7 @@ def process_repoints(
 
 
 def process_daily(
-    latest: dict[tuple[str, str, str], Any], do_write: bool = False
+    latest: dict[tuple[str, str, str], list[FileInfo]], do_write: bool = False
 ) -> list[dict[str, Any]]:
     """Process daily instruments."""
     daily_instruments = ("codice", "hit", "mag", "swapi", "swe")
