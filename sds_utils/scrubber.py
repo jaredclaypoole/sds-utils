@@ -304,6 +304,29 @@ def combine_missing(
     return result
 
 
+def truncate_ranges[T: SupportsArithmeticAndComparison](
+    ranges: Sequence[tuple[T, T]],
+    *,
+    first_item: T | None = None,
+    last_item: T | None = None,
+) -> list[tuple[T, T]]:
+    """Truncate ranges to the given start and end points."""
+    ranges_deque = collections.deque(ranges)
+    if first_item is not None:
+        while ranges_deque and (range := ranges_deque[0])[0] < first_item:
+            if range[1] < first_item:
+                ranges_deque.popleft()
+            else:
+                ranges_deque[0] = (first_item, range[1])
+    if last_item is not None:
+        while ranges_deque and (range := ranges_deque[-1])[1] > last_item:
+            if range[0] > last_item:
+                ranges_deque.pop()
+            else:
+                ranges_deque[-1] = (range[0], last_item)
+    return list(ranges_deque)
+
+
 def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
     present_ranges: Sequence[tuple[T, T]],
     *,
@@ -312,18 +335,11 @@ def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
     unit: UT,
 ) -> list[tuple[T, T]]:
     """Convert present_ranges to missing_ranges."""
-    _present_ranges = collections.deque(present_ranges)
-    while _present_ranges and (range := _present_ranges[0])[0] < first_item:
-        if range[1] < first_item:
-            _present_ranges.popleft()
-        else:
-            _present_ranges[0] = (first_item, range[1])
-    while _present_ranges and (range := _present_ranges[-1])[1] > last_item:
-        if range[0] > last_item:
-            _present_ranges.pop()
-        else:
-            _present_ranges[-1] = (range[0], last_item)
-    present_ranges = list(_present_ranges)
+    present_ranges = truncate_ranges(
+        present_ranges,
+        first_item=first_item,
+        last_item=last_item,
+    )
 
     missing_ranges: list[tuple[T, T]] = []
     if not present_ranges:
