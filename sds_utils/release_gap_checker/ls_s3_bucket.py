@@ -11,7 +11,7 @@ BUCKET = "sds-public-data-593025701104"
 
 
 def main() -> None:
-    """Print each object's S3 URI, including objects under all prefixes."""
+    """Write info about files in an S3 bucket to csv."""
     s3 = boto3.client("s3", config=Config(signature_version=UNSIGNED))
     paginator = s3.get_paginator("list_objects_v2")
     row_dicts = []
@@ -22,6 +22,7 @@ def main() -> None:
                 fname=path.name,
                 path=str(path),
                 bucket=f"s3://{BUCKET}/",
+                ingestion_date=obj["LastModified"].isoformat(),
             )
             row_dicts.append(row_dict)
 
