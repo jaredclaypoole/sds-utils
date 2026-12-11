@@ -29,3 +29,6 @@ cover/
 .mypy_cache/
 .dmypy.json
 dmypy.json
+
+# output directories
+/deps_yaml/

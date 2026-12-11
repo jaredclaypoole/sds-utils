@@ -8,6 +8,7 @@ import datetime
 import fnmatch
 import itertools
 import os.path
+import subprocess
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypedDict, cast, overload
@@ -16,6 +17,7 @@ import imap_data_access
 import numpy
 import pandas as pd
 import tqdm
+import yaml
 
 first_day = datetime.date(2025, 9, 24)
 first_repoint = 1
@@ -338,38 +340,106 @@ def truncate_ranges[T: SupportsArithmeticAndComparison](
     return list(ranges_deque)
 
 
+def get_major_versions_per_asset(
+    dependency_yaml_dir: Path,
+) -> dict[tuple[str, str, str], int]:
+    """Determine latest major version for each output.
+
+    Downloads the dependency yaml files from the
+    sds-data-manager repo to determine the major
+    versions.
+    """
+    dependency_yaml_dir = Path(dependency_yaml_dir)
+    dependency_yaml_dir.mkdir(exist_ok=True, parents=True)
+    backup_dir = dependency_yaml_dir / "old"
+    backup_dir.mkdir(exist_ok=True, parents=True)
+
+    major_version_by_asset_key: dict[tuple[str, str, str], int] = {}
+    for instrument in imap_data_access.VALID_INSTRUMENTS:
+        if instrument in {"l1const", "ialirt"}:
+            continue
+        fname = f"imap_{instrument}_dependencies.yaml"
+        url = (
+            "https://raw.githubusercontent.com/IMAP-Science-Operations-Center/"
+            "sds-data-manager/refs/heads/dev/sds_data_manager/orchestration/"
+            f"dependencies/{fname}"
+        )
+        fpath = dependency_yaml_dir / fname
+        if fpath.exists():
+            fpath.move_into(backup_dir)
+        subprocess.run(  # noqa: S603
+            ["wget", "-O", str(fpath), url],  # noqa: S607
+            capture_output=True,
+            check=True,
+        )
+
+        with open(fpath) as fyaml:
+            deps_config: dict[str, Any] = yaml.safe_load(fyaml)
+        deps_config = {k: v for k, v in deps_config.items() if k.startswith("(")}
+
+        for job_config in deps_config.values():
+            for output_spec in job_config["outputs"]:
+                data_level: str = output_spec["data_type"]
+                descriptor: str = output_spec["descriptor"]
+                major_version: int = output_spec["major_version"]
+                asset_key = (instrument, data_level, descriptor)
+                major_version_by_asset_key[asset_key] = major_version
+
+    return major_version_by_asset_key
+
+
 def filter_latest_from_constraints(
     latest: dict[tuple[str, str, str], list[FileInfo]],
     min_timestamps_df: pd.DataFrame | None,
+    major_version_by_asset_key: dict[tuple[str, str, str], int] | None,
 ) -> dict[tuple[str, str, str], list[FileInfo]]:
     """Filter latest fileinfo dict according to per-asset min timestamp constraints."""
-    if min_timestamps_df is None:
-        return latest
-    mdf = min_timestamps_df
-    ret: dict[tuple[str, str, str], list[FileInfo]] = {}
-    for key, fileinfo_list in latest.items():
-        instrument, data_level, descriptor = key
+    if min_timestamps_df is not None:
+        mdf = min_timestamps_df
+        latest_filtered: dict[tuple[str, str, str], list[FileInfo]] = {}
+        for key, fileinfo_list in latest.items():
+            instrument, data_level, descriptor = key
 
-        min_timestamp = first_day
-        fileinfo_filtered = fileinfo_list
-        for _idx, mrow in mdf.iterrows():
-            if (
-                fnmatch.fnmatch(instrument, mrow.instrument)
-                and fnmatch.fnmatch(data_level, mrow.data_level)
-                and fnmatch.fnmatch(descriptor, mrow.descriptor)
-            ):
-                min_timestamp = datetime.datetime.fromisoformat(str(mrow.min_timestamp))
+            min_timestamp = first_day
+            fileinfo_filtered = fileinfo_list
+            for _idx, mrow in mdf.iterrows():
+                if (
+                    fnmatch.fnmatch(instrument, mrow.instrument)
+                    and fnmatch.fnmatch(data_level, mrow.data_level)
+                    and fnmatch.fnmatch(descriptor, mrow.descriptor)
+                ):
+                    min_timestamp = datetime.datetime.fromisoformat(
+                        str(mrow.min_timestamp)
+                    )
 
-                fileinfo_filtered = [
+                    fileinfo_filtered = [
+                        f
+                        for f in fileinfo_list
+                        if datetime.datetime.fromisoformat(f["ingestion_date"])
+                        >= min_timestamp
+                    ]
+                    break
+            latest_filtered[key] = fileinfo_filtered
+        latest = latest_filtered
+
+    if major_version_by_asset_key is not None:
+        latest_filtered = {}
+        for asset_key, fileinfo_list in latest.items():
+            major_version = major_version_by_asset_key.get(asset_key)
+            fileinfo_filtered = (
+                [
                     f
                     for f in fileinfo_list
-                    if datetime.datetime.fromisoformat(f["ingestion_date"])
-                    >= min_timestamp
+                    if (maj := f["major_version"]) is not None and maj >= major_version
                 ]
-                break
-        ret[key] = fileinfo_filtered
+                if major_version is not None
+                else fileinfo_list
+            )
+            latest_filtered[asset_key] = fileinfo_filtered
 
-    return ret
+        latest = latest_filtered
+
+    return latest
 
 
 def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
@@ -406,6 +476,7 @@ def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
 def scrubber(
     csv_path_in: str | Path | None = None,
     asset_min_timestamps_csv_path_in: str | Path | None = None,
+    dependency_yaml_dir: Path | str | None = None,
     do_write: bool = True,
 ) -> pd.DataFrame:
     """Scrub the archive (main function); check missing days/repoints."""
@@ -442,16 +513,36 @@ def scrubber(
             # if logical_source[1][:2] != "l0"
         }
 
-    if asset_min_timestamps_csv_path_in is not None:
-        min_timestamps_df = pd.read_csv(asset_min_timestamps_csv_path_in)
-        latest = filter_latest_from_constraints(
-            latest, min_timestamps_df=min_timestamps_df
-        )
+    min_timestamps_df = (
+        pd.read_csv(asset_min_timestamps_csv_path_in)
+        if asset_min_timestamps_csv_path_in is not None
+        else None
+    )
+    major_version_by_asset_key = (
+        get_major_versions_per_asset(Path(dependency_yaml_dir))
+        if dependency_yaml_dir is not None
+        else None
+    )
+    latest = filter_latest_from_constraints(
+        latest,
+        min_timestamps_df=min_timestamps_df,
+        major_version_by_asset_key=major_version_by_asset_key,
+    )
 
     repoint_row_dicts = process_repoints(latest)
     dates_row_dicts = process_daily(latest)
 
-    ranges_df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
+    df = pd.DataFrame(repoint_row_dicts + dates_row_dicts)
+    if major_version_by_asset_key is not None:
+        major_versions = []
+        for _idx, row in df.iterrows():
+            asset_key = (row.instrument, row.data_level, row.descriptor)
+            major_versions.append(
+                major_version_by_asset_key.get(asset_key, pd.NA),
+            )
+        df["major_version"] = major_versions
+    ranges_df = df
+
     if do_write:
         print(ranges_df)
         ranges_df.to_csv("ranges.csv", index=False)
@@ -564,13 +655,13 @@ def process_daily(
 if __name__ == "__main__":
     # csv_path_in = None
     csv_path_in = "latest_files.csv"
-
     asset_min_timestamps_csv_path_in = Path("asset_min_timestamps.csv")
-
+    dependency_yaml_dir = Path("deps_yaml")
     do_write = True
 
     scrubber(
         csv_path_in=csv_path_in,
         asset_min_timestamps_csv_path_in=asset_min_timestamps_csv_path_in,
+        dependency_yaml_dir=dependency_yaml_dir,
         do_write=do_write,
     )
