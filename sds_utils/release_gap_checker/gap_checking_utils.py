@@ -8,7 +8,10 @@ import pandas as pd
 
 from sds_utils.scrubber import (
     SupportsArithmeticAndComparison,
+    first_day,
 )
+
+first_day_pd_timestamp = pd.to_datetime(first_day, utc=True)
 
 
 def popdefault[T, DT](x: list[T], default: DT) -> T | DT:
@@ -107,8 +110,14 @@ def transfrom_date_ranges(
             "missing_ranges_sdc",
             # "min_timestamp",
         ]
+    missing_cols = set(cols_to_map) - set(missing_ranges_df.columns)
+    if missing_cols:
+        raise ValueError(
+            f"Input dataframe is missing some requested columns: {missing_cols}"
+        )
+
     if first_day is None:
-        first_day = pd.to_datetime(first_day, utc=True)
+        first_day = first_day_pd_timestamp
     for _idx, row in missing_ranges_df.iterrows():
         row_dict = row.to_dict().copy()
         if row.instrument != "glows":
