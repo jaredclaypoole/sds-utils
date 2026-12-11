@@ -1,6 +1,7 @@
 """Check for gaps in the SDC database prior to a release."""
 
 import datetime
+import fnmatch
 from pathlib import Path
 
 import pandas as pd
@@ -61,10 +62,11 @@ def get_endpoint_aware_missing_ranges(
     return pd.Series(missing_ranges_rows)
 
 
-def load_data(exclude_ena: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
+def load_data(exclude_ena: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:  # noqa: PLR0915
     """Load and initially process data."""
     fpath_ranges = Path("ranges.csv")
     fpath_released_files = Path("released_files.csv")
+    fpath_skippable_assets = Path("skippable_assets.csv")
 
     df = scrubber(fpath_released_files, do_write=False)
     df = df.drop(columns="missing_ranges".split())
@@ -114,6 +116,22 @@ def load_data(exclude_ena: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
     df["is_new"] = is_new_list
     df["missing_released_ranges"] = missing_released_ranges_list
     df["net_missing_ranges"] = net_missing_ranges
+
+    sadf = pd.read_csv(fpath_skippable_assets)
+    is_skippable_list = []
+    for _idx, row in df.iterrows():
+        is_skippable = False
+        for _saidx, sarow in sadf.iterrows():
+            if (
+                fnmatch.fnmatch(row.instrument, sarow.instrument)
+                and fnmatch.fnmatch(row.data_level, sarow.data_level)
+                and fnmatch.fnmatch(row.descriptor, sarow.descriptor)
+            ):
+                is_skippable = True
+                break
+        is_skippable_list.append(is_skippable)
+    df["is_skippable"] = is_skippable_list
+
     sdc_ranges_df = df
 
     return (
