@@ -52,8 +52,8 @@ test = ["pytest>=6.2.5", "pytest-cov>=4.0.0,<5", "pytest-xdist>=3.2,<4"]
 [tool.poetry.group.aws.dependencies]
 boto3 = ">=1.40.0"
 
-# Tool settings
-# -------------
+[tool.poetry.group.notebook.dependencies]
+marimo = "^0.26.1"
 
 [tool.pytest.ini_options]
 addopts = "-ra"
