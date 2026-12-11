@@ -5,6 +5,7 @@
 import collections
 import csv
 import datetime
+import fnmatch
 import itertools
 import os.path
 from collections.abc import Iterable, Sequence
@@ -53,7 +54,7 @@ class FileInfo(TypedDict):
     file_path: str
     start_date: str
     repointing: int | None
-    ingestion_date: str | None
+    ingestion_date: str
     major_version: int | None
     minor_version: int
 
@@ -170,7 +171,7 @@ def all_latest_files_csv(
     fileinfo_by_dedup_key = collections.defaultdict(list)
     for _idx, row in df.iterrows():
         fname = row.fname
-        ingestion_date = row.ingestion_date if "ingestion_date" in row else None
+        ingestion_date = row.ingestion_date
         try:
             fpath = imap_data_access.ScienceFilePath(fname)
         except imap_data_access.ImapFilePath.InvalidImapFileError:
@@ -337,6 +338,40 @@ def truncate_ranges[T: SupportsArithmeticAndComparison](
     return list(ranges_deque)
 
 
+def filter_latest_from_constraints(
+    latest: dict[tuple[str, str, str], list[FileInfo]],
+    min_timestamps_df: pd.DataFrame | None,
+) -> dict[tuple[str, str, str], list[FileInfo]]:
+    """Filter latest fileinfo dict according to per-asset min timestamp constraints."""
+    if min_timestamps_df is None:
+        return latest
+    mdf = min_timestamps_df
+    ret: dict[tuple[str, str, str], list[FileInfo]] = {}
+    for key, fileinfo_list in latest.items():
+        instrument, data_level, descriptor = key
+
+        min_timestamp = first_day
+        fileinfo_filtered = fileinfo_list
+        for _idx, mrow in mdf.iterrows():
+            if (
+                fnmatch.fnmatch(instrument, mrow.instrument)
+                and fnmatch.fnmatch(data_level, mrow.data_level)
+                and fnmatch.fnmatch(descriptor, mrow.descriptor)
+            ):
+                min_timestamp = datetime.datetime.fromisoformat(str(mrow.min_timestamp))
+
+                fileinfo_filtered = [
+                    f
+                    for f in fileinfo_list
+                    if datetime.datetime.fromisoformat(f["ingestion_date"])
+                    >= min_timestamp
+                ]
+                break
+        ret[key] = fileinfo_filtered
+
+    return ret
+
+
 def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
     present_ranges: Sequence[tuple[T, T]],
     *,
@@ -368,7 +403,11 @@ def get_missing_ranges[T: SupportsArithmeticAndComparison, UT](
     return missing_ranges
 
 
-def scrubber(csv_path_in: str | Path | None, do_write: bool = True) -> pd.DataFrame:
+def scrubber(
+    csv_path_in: str | Path | None = None,
+    asset_min_timestamps_csv_path_in: str | Path | None = None,
+    do_write: bool = True,
+) -> pd.DataFrame:
     """Scrub the archive (main function); check missing days/repoints."""
     if not csv_path_in:
         latest = {
@@ -402,6 +441,12 @@ def scrubber(csv_path_in: str | Path | None, do_write: bool = True) -> pd.DataFr
             for logical_source, files in break_by_logical_source(inst_files).items()
             # if logical_source[1][:2] != "l0"
         }
+
+    if asset_min_timestamps_csv_path_in is not None:
+        min_timestamps_df = pd.read_csv(asset_min_timestamps_csv_path_in)
+        latest = filter_latest_from_constraints(
+            latest, min_timestamps_df=min_timestamps_df
+        )
 
     repoint_row_dicts = process_repoints(latest)
     dates_row_dicts = process_daily(latest)
@@ -520,6 +565,12 @@ if __name__ == "__main__":
     # csv_path_in = None
     csv_path_in = "latest_files.csv"
 
+    asset_min_timestamps_csv_path_in = Path("asset_min_timestamps.csv")
+
     do_write = True
 
-    scrubber(csv_path_in, do_write)
+    scrubber(
+        csv_path_in=csv_path_in,
+        asset_min_timestamps_csv_path_in=asset_min_timestamps_csv_path_in,
+        do_write=do_write,
+    )
