@@ -202,7 +202,8 @@ class TestScrubber:
             {"repointing": 148},
         ]
         expected = list(range(89, 124)) + [132, 145, 146]
-        output = scrubber.missing_repoints(inputs)
+        input_repoints = [d["repointing"] for d in inputs]
+        output = scrubber.missing_repoints(input_repoints)
         assert output == expected
 
     def test_combine_missing(self):
@@ -286,5 +287,6 @@ class TestScrubber:
             "20260110",
             "20260111",
         ]
-        output = scrubber.missing_days(inputs)
+        input_dates = [datetime.date.strptime(d["start_date"], "%Y%m%d") for d in inputs]
+        output = scrubber.missing_days(input_dates)
         assert output == expected

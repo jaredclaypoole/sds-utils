@@ -244,16 +244,9 @@ def break_by_logical_source(
     return by_source
 
 
-def missing_repoints(fileinfo: Sequence[FileInfo]) -> list[int]:
+def missing_repoints(repoints: list[int]) -> list[int]:
     """Find missing repointings in a set of files."""
-    repoints: list[int] = []
-    for f in fileinfo:
-        repoint = f["repointing"]
-        if not isinstance(repoint, int):
-            raise ValueError(f"Expected valid repoint, not {repoint} (from {f})")
-        repoints.append(repoint)
-
-    repoints.sort()
+    repoints = sorted(repoints)
     start_idx = numpy.nonzero(numpy.diff(repoints) > 1)[0]
     return [
         repoint
@@ -262,9 +255,9 @@ def missing_repoints(fileinfo: Sequence[FileInfo]) -> list[int]:
     ]
 
 
-def missing_days(fileinfo: list[FileInfo]) -> list[str]:
+def missing_days(dates: list[datetime.date]) -> list[str]:
     """Find missing dates in a set of files."""
-    dates = [datetime.datetime.strptime(f["start_date"], "%Y%m%d") for f in fileinfo]
+    dates = sorted(dates)
     start_idx = numpy.nonzero(numpy.diff(dates) > datetime.timedelta(days=1))[0]  # type: ignore[arg-type]
     missing = [
         dates[i] + datetime.timedelta(days=days_off)
@@ -434,11 +427,7 @@ def process_repoints(
     }
     present_ranges = {k: value_ranges(v, unit=1) for k, v in present.items()}
     present_repoint_ranges = present_ranges
-    missing = {k: missing_repoints(v) for k, v in latest_repoint_files.items()}
-    # missing_ranges = {k: value_ranges(v, unit=1) for k, v in missing.items()}
-    # missing_repoint_ranges = get_missing_ranges(
-    #     present_ranges, first_item=first_repoint, last_item=last_repoint, unit=1,
-    # )
+    missing = {k: missing_repoints(v) for k, v in present.items()}
     missing_repoint_ranges = {
         k: get_missing_ranges(
             v, first_item=first_repoint, last_item=last_repoint, unit=1
@@ -484,16 +473,7 @@ def process_daily(
         for k, v in latest_daily_files.items()
     }
     present_ranges = {k: date_ranges(v) for k, v in present.items()}
-    missing = {k: missing_days(v) for k, v in latest_daily_files.items()}
-    # missing = combine_missing(missing)
-    # missing_ranges = {
-    #     k: date_ranges([datetime.date.strptime(x, "%Y%m%d") for x in v])
-    #     for k, v in missing.items()
-    # }
-    # missing_date_ranges = get_missing_ranges(
-    #     present_ranges, first_item=first_day, last_item=last_day,
-    #     unit=datetime.timedelta(days=1),
-    # )
+    missing = {k: missing_days(v) for k, v in present.items()}
     missing_ranges = {
         k: get_missing_ranges(
             v,
